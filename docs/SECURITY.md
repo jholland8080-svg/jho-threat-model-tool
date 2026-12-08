@@ -53,7 +53,7 @@ The self-analysis found 23 open or partially mitigated threats. Triaged:
 | Finding | Threat | Plan |
 |---|---|---|
 | T-004, T-013, T-017 | No record of what was sent to the model or what it did. A bad draft can't be investigated. | Add a local run log: redacted request hashes, tool calls and decisions. Never raw document text. |
-| T-006 | Pipeline compromise: `main` has no branch protection. | Enable branch protection: require PRs and passing checks. |
+| T-006 | Pipeline compromise: `main` had no branch protection. | **Done:** branch ruleset on `main` requires a pull request and all five security checks to pass. |
 | T-018 | Any model name is accepted (`TMTOOL_MODEL`). | Add an allowlist of approved model IDs. |
 
 **Real but accepted (personal project)**
