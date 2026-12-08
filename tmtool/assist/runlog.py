@@ -108,6 +108,9 @@ class RunLog:
             fields["reason"] = categorize(error_message)
         self._write("tool_call", **fields)
 
-    def end(self, finished: bool) -> None:
-        self._write("run_end", finished=finished, **self.counts)
+    def end(self, finished: bool, error: Optional[str] = None) -> None:
+        fields: Dict[str, Any] = {"finished": finished, **self.counts}
+        if error:
+            fields["error"] = error  # a fixed category, never the error's text
+        self._write("run_end", **fields)
         self._fh.close()

@@ -67,3 +67,51 @@ def make_client(provider: str = "") -> Any:
 
 def model_name(override: str = "") -> str:
     return override or os.environ.get("TMTOOL_MODEL") or DEFAULT_MODEL
+
+
+# ---------------------------------------------------------------------------- API errors
+
+class ApiError(AssistError):
+    """An error from the Anthropic API, as one clear line plus a fixed category for the run log."""
+
+    def __init__(self, category: str, message: str):
+        super().__init__(message)
+        self.category = category
+
+
+_API_MESSAGES = {
+    "billing": "your credit balance is too low. Add credit under Plans & Billing in the Console.",
+    "auth": "your credentials were rejected. Run `ant auth login` again (or check ANTHROPIC_API_KEY).",
+    "permission": "this account isn't allowed to do that. Check the model name and your workspace access.",
+    "not_found": "not found. Check the model name (--model or TMTOOL_MODEL).",
+    "rate_limit": "you're being rate limited. Wait a minute and try again.",
+    "overloaded": "the API is temporarily unavailable. Try again shortly.",
+    "connection": "can't reach the Anthropic API. Check your network connection.",
+    "bad_request": "the request was rejected as invalid.",
+    "api_other": "the request failed.",
+}
+
+
+def is_api_error(exc: BaseException) -> bool:
+    """True for errors raised by the anthropic SDK. Checked by module, so this works without importing it."""
+    return type(exc).__module__.split(".")[0] == "anthropic"
+
+
+def api_error_category(exc: BaseException) -> str:
+    status = getattr(exc, "status_code", None)
+    if type(exc).__name__ in ("APIConnectionError", "APITimeoutError"):
+        return "connection"
+    if "credit balance" in str(exc).lower():
+        return "billing"
+    return {401: "auth", 403: "permission", 404: "not_found", 429: "rate_limit", 400: "bad_request"}.get(
+        status, "overloaded" if isinstance(status, int) and status >= 500 else "api_other")
+
+
+def friendly_api_error(exc: BaseException) -> ApiError:
+    """Our own fixed wording, never the API's raw text, plus the request id for support."""
+    category = api_error_category(exc)
+    message = f"Anthropic API: {_API_MESSAGES[category]}"
+    request_id = getattr(exc, "request_id", None)
+    if request_id:
+        message += f" (request {request_id})"
+    return ApiError(category, message)
