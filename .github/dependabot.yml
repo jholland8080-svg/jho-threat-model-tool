@@ -1,5 +1,6 @@
 # Dependabot opens a pull request when a dependency has an update or a security fix.
 # Each PR runs through the security pipeline before you merge it.
+# Updates are grouped: packages that depend on each other arrive together, so they're tested together.
 version: 2
 updates:
   - package-ecosystem: "pip"
@@ -9,6 +10,9 @@ updates:
       day: "monday"
     open-pull-requests-limit: 5
     labels: ["dependencies", "security"]
+    groups:
+      python-packages:
+        patterns: ["*"]          # one weekly PR for all Python package updates
 
   - package-ecosystem: "github-actions"   # keeps the workflow's actions up to date too
     directory: "/"
@@ -16,3 +20,6 @@ updates:
       interval: "weekly"
       day: "monday"
     labels: ["dependencies", "security"]
+    groups:
+      github-actions:
+        patterns: ["*"]          # one weekly PR for all action updates
