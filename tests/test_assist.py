@@ -455,5 +455,70 @@ class RunLogTests(unittest.TestCase):
         for s in RAW_SECRETS + ["Chat UI", "Orchestrator", "low criticality", "attacker",
                                 "Old knowledge base", "HR Policy"]:
             self.assertNotIn(s, text)
+def fake_api_error(status, message, name="APIStatusError"):
+    """An exception that looks like it came from the anthropic SDK, without needing the SDK installed."""
+    cls = type(name, (Exception,), {"__module__": "anthropic._exceptions"})
+    err = cls(message)
+    err.status_code = status
+    err.request_id = "req_test123"
+    return err
+
+
+class FailingClient:
+    def __init__(self, error):
+        self.error, self.messages = error, self
+
+    def create(self, **kwargs):
+        raise self.error
+
+
+class ApiErrorTests(unittest.TestCase):
+    def run_cli(self, error):
+        with tempfile.TemporaryDirectory() as d:
+            here = os.getcwd()
+            os.chdir(d)                          # the run log lands in the temp folder, not the real local/
+            self.addCleanup(os.chdir, here)
+            err = io.StringIO()
+            with mock.patch("tmtool.assist.client.make_client", return_value=FailingClient(error)), \
+                    redirect_stdout(io.StringIO()), redirect_stderr(err):
+                code = main(["draft", LAB, "-o", os.path.join(d, "draft.yaml")])
+            return code, err.getvalue()
+
+    def test_billing_error_is_one_clear_line(self):
+        code, err = self.run_cli(fake_api_error(400, "Your credit balance is too low to access the API."))
+        self.assertEqual(code, 1)
+        self.assertIn("credit balance", err)
+        self.assertIn("req_test123", err)        # the request id helps if you contact support
+        self.assertNotIn("Traceback", err)
+
+    def test_auth_error_points_to_ant_login(self):
+        code, err = self.run_cli(fake_api_error(401, "invalid x-api-key"))
+        self.assertEqual(code, 1)
+        self.assertIn("ant auth login", err)
+
+    def test_connection_error_says_it_cant_reach_the_api(self):
+        error = fake_api_error(None, "Connection error.", name="APIConnectionError")
+        code, err = self.run_cli(error)
+        self.assertEqual(code, 1)
+        self.assertIn("reach", err)
+
+    def test_our_own_bugs_still_raise(self):
+        # A bug in our code must NOT be hidden behind a friendly message.
+        with self.assertRaises(ValueError):
+            self.run_cli(ValueError("a bug in tmtool"))
+
+    def test_run_log_records_the_failure_as_a_category(self):
+        folder = tempfile.mkdtemp()
+        path = os.path.join(folder, "run.jsonl")
+        error = fake_api_error(400, "Your credit balance is too low. Secret detail: acct 123456789012")
+        with self.assertRaises(Exception):
+            draft_intake([LAB], FailingClient(error), "test-model", log=lambda *a: None, run_log_path=path)
+        with open(path) as fh:
+            text = fh.read()
+        end = json.loads(text.splitlines()[-1])
+        self.assertEqual(end["event"], "run_end")
+        self.assertFalse(end["finished"])
+        self.assertEqual(end["error"], "billing")
+        self.assertNotIn("123456789012", text)   # the raw error text never reaches the log
 if __name__ == "__main__":
     unittest.main()
