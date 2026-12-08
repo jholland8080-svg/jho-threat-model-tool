@@ -4,3 +4,4 @@ Short notes on why the project is built the way it is: the options considered, w
 trade-offs.
 
 - [0001: The model proposes, code decides, a person accepts](0001-llm-assist-boundary.md)
+- [0002: Run log records outcomes, not content](0002-run-log.md)
