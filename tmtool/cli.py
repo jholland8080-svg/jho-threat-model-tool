@@ -127,7 +127,10 @@ def cmd_draft(args: argparse.Namespace) -> int:
         client = make_client(args.provider)
         model = model_name(args.model)
         print(f"Drafting an intake with {model}. Only redacted text is sent; the model can't write files.")
-        intake, summary, redactions = draft_intake(args.sources, client, model, terms, args.verbose, args.max_steps)
+        run_log = os.path.join("local", "runs", datetime.now().strftime("%Y%m%d-%H%M%S") + ".jsonl")
+        intake, summary, redactions = draft_intake(
+            args.sources, client, model, terms, args.verbose, args.max_steps,
+            run_log_path=run_log, provider=args.provider or os.environ.get("TMTOOL_PROVIDER", "anthropic"))
     except (AssistError, SourceError) as exc:
         print(exc, file=sys.stderr)
         return 1
@@ -140,6 +143,7 @@ def cmd_draft(args: argparse.Namespace) -> int:
     n_prop = sum(len(h.get("proposed_controls", [])) + len(h.get("proposed_values", []))
                  for h in [intake["app"]] + intake["components"] + intake["flows"])
     print(f"\nDraft written to {output}")
+    print(f"  run log: {run_log}")
     print(f"  {len(intake['components'])} components, {len(intake['flows'])} flows, "
           f"{n_prop} proposals (not credited), {len(intake['open_questions'])} open questions")
     if redactions:

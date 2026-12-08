@@ -52,7 +52,7 @@ The self-analysis found 23 open or partially mitigated threats. Triaged:
 **Real and actionable**
 | Finding | Threat | Plan |
 |---|---|---|
-| T-004, T-013, T-017 | No record of what was sent to the model or what it did. A bad draft can't be investigated. | Add a local run log: redacted request hashes, tool calls and decisions. Never raw document text. |
+| T-004, T-013, T-017 | No record of what was sent to the model or what it did. A bad draft can't be investigated. | **Done (outcomes only):** each run writes `local/runs/<time>.jsonl` with model turns, tool calls and rejection categories, never document content. See [decision 0002](decisions/0002-run-log.md). Fingerprints (option C) later. |
 | T-006 | Pipeline compromise: `main` had no branch protection. | **Done:** branch ruleset on `main` requires a pull request and all five security checks to pass. |
 | T-018 | Any model name is accepted (`TMTOOL_MODEL`). | Add an allowlist of approved model IDs. |
 
@@ -93,7 +93,8 @@ dismissed here, with the reason.
   so different findings.
 - **Pattern-based detection can be evaded.** The instruction scanner missed doc 04's wording; Claude caught
   it, code didn't.
-- **No audit trail yet** (T-004): a bad draft can't be reconstructed after the fact.
+- **The run log shows outcomes, not content** (T-004): it shows *that* a claim was blocked or downgraded,
+  not *what* it was. Downgraded claims are logged as `accepted`.
 - **Omissions are flagged, not prevented:** a fooled model can leave a component out.
 - **A compromised `ant` binary** on your PATH would see the token. Anything that can do that already runs
   code as you.

@@ -38,6 +38,7 @@ import yaml
 
 from .. import vocab
 from .safety import Redactor, clean_text, normalize_for_match, strip_links_after_restore
+from .runlog import RunLog
 from .sources import load_sources
 
 ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,40}$")
@@ -607,12 +608,14 @@ def _short(obj: Any, n: int = 100) -> str:
 
 
 def run_agent(client: Any, model: str, draft: Draft, first_message: str, verbose: bool = False,
-              max_steps: int = 60, log: Any = print) -> str:
+              max_steps: int = 60, log: Any = print, run_log: Optional[RunLog] = None) -> str:
     """Call Claude, run its tool calls against the Draft, repeat until it stops. Returns its final text."""
     messages: List[Dict[str, Any]] = [{"role": "user", "content": first_message}]
     for _ in range(max_steps):
         resp = client.messages.create(model=model, max_tokens=8000, system=SYSTEM, tools=TOOLS, messages=messages)
         messages.append({"role": "assistant", "content": resp.content})
+        if run_log:
+            run_log.model_turn(resp.stop_reason, getattr(resp, "usage", None))
         if resp.stop_reason == "tool_use":
             results = []
             for block in resp.content:
@@ -622,6 +625,8 @@ def run_agent(client: Any, model: str, draft: Draft, first_message: str, verbose
                     output, is_error = draft.run_tool(block.name, block.input), False
                 except ToolError as exc:
                     output, is_error = f"Rejected: {exc}", True
+                if run_log:
+                    run_log.tool_call(block.name, not is_error, output if is_error else "")
                 log(f"  {'✗' if is_error else '✓'} {block.name} {_short(block.input)}")
                 if verbose:
                     log(f"      -> {_short(output, 300)}")
@@ -635,15 +640,24 @@ def run_agent(client: Any, model: str, draft: Draft, first_message: str, verbose
 
 
 def draft_intake(paths: List[str], client: Any, model: str, extra_terms: Optional[List[str]] = None,
-                 verbose: bool = False, max_steps: int = 60, log: Any = print):
+                 verbose: bool = False, max_steps: int = 60, log: Any = print,
+                 run_log_path: Optional[str] = None, provider: str = ""):
     """Returns (intake dict, model summary, redaction counts)."""
     redactor = Redactor(extra_terms or [])
     sources = load_sources(paths, redactor)
     draft = Draft(sources)
+    run_log = RunLog(run_log_path, [t["name"] for t in TOOLS]) if run_log_path else None
+    finished = False
     try:
-        summary = run_agent(client, model, draft, build_first_message(sources), verbose, max_steps, log)
+        if run_log:
+            run_log.start(model, provider, len(sources), redactor.summary())
+        summary = run_agent(client, model, draft, build_first_message(sources), verbose, max_steps, log, run_log)
+        finished = True
     except RuntimeError as exc:
         summary = str(exc)
+    finally:
+        if run_log:
+            run_log.end(finished)  # runs even if something above crashed
     return draft.to_intake(model, redactor), summary, redactor.summary()
 
 
