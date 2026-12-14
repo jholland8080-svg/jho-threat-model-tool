@@ -2,13 +2,13 @@
 # Install with: pip install -r requirements.txt -r requirements-assist.txt
 # Full dependency tree pinned (from pip freeze). Dependabot proposes updates.
 annotated-types==0.8.0
-anthropic==2.17.0
+anthropic==2.20.0
 anyio==4.16.0
 docstring_parser==0.18.0
 h11==0.16.0
-httpcore2==2.18.0
-httpx2==2.18.0
-idna==3.21
+httpcore2==2.18.1
+httpx2==2.18.1
+idna==3.22
 jiter==0.19.0
 opentelemetry-api==1.46.1
 pydantic==2.14.4
