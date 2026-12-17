@@ -39,6 +39,7 @@ import yaml
 from .. import vocab
 from .safety import Redactor, clean_text, normalize_for_match, strip_links_after_restore
 from .client import ApiError, friendly_api_error, is_api_error
+from .questions import render
 from .runlog import RunLog
 from .sources import load_sources
 
@@ -227,7 +228,7 @@ class Draft:
         self.zones: Dict[str, Dict[str, Any]] = {}
         self.components: Dict[str, Dict[str, Any]] = {}
         self.flows: Dict[str, Dict[str, Any]] = {}
-        self.questions: List[Dict[str, str]] = []
+        self.questions: List[Dict[str, Any]] = []
         self.rejected: List[str] = []
         self.sanitized: List[str] = []
         self.proposals = 0
@@ -283,9 +284,19 @@ class Draft:
         self.proposals += 1
         return True
 
-    def _ask(self, question: str, about: str) -> None:
-        if len(self.questions) < MAX_QUESTIONS and not any(q["question"] == question for q in self.questions):
-            self.questions.append({"about": about, "question": question})
+    def _add_question(self, q: Dict[str, Any]) -> None:
+        if len(self.questions) < MAX_QUESTIONS:
+            self.questions.append({"id": f"Q{len(self.questions) + 1}", **q})
+
+    def _ask_code(self, about: str, asks: str) -> None:
+        """A question written by our code: stored as structure. The text is for humans and is never read back."""
+        if not any(q.get("about") == about and q.get("asks") == asks for q in self.questions):
+            self._add_question({"source": "code", "about": about, "asks": asks, "question": render(about, asks)})
+
+    def _ask_model(self, question: str, about: str) -> None:
+        """A question written by Claude: free text, so it's cleaned again whenever the draft is read back in."""
+        if question and not any(q.get("question") == question for q in self.questions):
+            self._add_question({"source": "model", "about": about, "question": question})
 
     def _classes(self, values: Any, where: str) -> List[str]:
         out = []
@@ -321,8 +332,7 @@ class Draft:
                     notes.append(f"criticality stays 'high' in the draft; '{crit}' recorded as a proposal")
                 else:
                     notes.append("criticality stays 'high': no evidence with supports='criticality'")
-                self._ask(f"The documents suggest criticality '{crit}'. Please confirm the business criticality.",
-                          "app")
+                self._ask_code("app", "criticality")
         self.app["evidence"] += ev
         return {"ok": True, "app": {k: self.app[k] for k in ("name", "criticality", "users", "regulatory")},
                 "notes": notes}
@@ -364,7 +374,7 @@ class Draft:
                 notes.append("stays internet-facing in the draft; 'not internet-facing' recorded as a proposal")
             else:
                 notes.append("recorded as internet-facing (front-door type, no evidence that it's private)")
-            self._ask(f"Is '{comp['name']}' reachable from the internet? The draft assumes yes until confirmed.", cid)
+            self._ask_code(cid, "internet_facing")
         comp["data"] = self._classes(args.get("data"), where)
 
         if ctype in AI_TYPES or args.get("ai"):
@@ -380,11 +390,7 @@ class Draft:
                         notes.append(f"ai.{flag} stays true in the draft; false recorded as a proposal")
                     else:
                         notes.append(f"ai.{flag} recorded as true until confirmed")
-                    self._ask(f"For '{comp['name']}': is ai.{flag} true? (" + {
-                        "rag": "does it retrieve company documents",
-                        "agent_actions": "can it call tools or take actions",
-                        "untrusted_content": "does it read emails, web pages, uploads or other outside content",
-                        "decision_support": "does it inform customer or financial decisions"}[flag] + ")", cid)
+                    self._ask_code(cid, f"ai.{flag}")
             if ai:
                 comp["ai"] = ai
         if args.get("notes"):
@@ -458,7 +464,7 @@ class Draft:
 
     def ask_app_team(self, args: Dict[str, Any]) -> Dict[str, Any]:
         about = self._text(args.get("about", ""), "question", 60)
-        self._ask(self._text(args.get("question", ""), "question", 400), about)
+        self._ask_model(self._text(args.get("question", ""), "question", 400), about)
         return {"ok": True, "questions": len(self.questions)}
 
     def flag_ai_directed_text(self, args: Dict[str, Any]) -> Dict[str, Any]:
