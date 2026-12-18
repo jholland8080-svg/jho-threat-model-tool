@@ -29,6 +29,7 @@ from tmtool.engine import analyze
 from tmtool.model import DEFAULT_LIBRARY, load_library, normalize_intake
 from tmtool.assist.questions import load_questions
 from tmtool.assist.interview import run_interview
+from tmtool.assist.safety import asks_for_credentials, redact_credentials
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LAB = os.path.join(ROOT, "lab", "prompt-injection", "docs")
@@ -648,7 +649,115 @@ class InterviewCliTests(unittest.TestCase):
             self.assertEqual(saved["draft"]["status"], "unreviewed")
             with open(src) as fh:
                 self.assertEqual(yaml.safe_load(fh)["open_questions"], intake["open_questions"])  # draft untouched
+class CredentialGuardTests(unittest.TestCase):
+    """Guards for interview follow-ups (decision 4, option B): a warning alone isn't enough."""
 
+    def test_followups_asking_for_secrets_are_caught(self):
+        for text in ("Please paste the database connection string, including the password.",
+                     "What's the API key the orchestrator uses?",
+                     "Can you share the private key for the service account?",
+                     "Send me the token so I can verify the setup.",
+                     "What is the admin password?"):
+            self.assertTrue(asks_for_credentials(text), text)
 
+    def test_normal_followups_are_allowed(self):
+        for text in ("How is aurora encrypted at rest?",
+                     "Which role can connect to the database?",
+                     "Is the key managed in KMS, and who can use it?",
+                     "How long are transcripts kept?",
+                     "Does the orchestrator use IAM authentication to Bedrock?"):
+            self.assertFalse(asks_for_credentials(text), text)
+
+    def test_secrets_in_answers_are_redacted(self):
+        # Fake secrets are built from pieces, so our own scanners don't flag this file.
+        cases = [
+            ("AKIA" + "IOSFODNN7EXAMPLE", "IOSFODNN7EXAMPLE"),                            # AWS access key id
+            ("-----BEGIN " + "RSA PRIVATE KEY-----\nMIIEow\n-----END " + "RSA PRIVATE KEY-----", "MIIEow"),
+            ("password=" + "hunter2", "hunter2"),
+            ("postgres://app:" + "s3cret" + "@db.internal:5432/hr", "s3cret"),            # password in a URL
+            ("ghp_" + "a1B2" * 9, "a1B2a1B2"),                                            # GitHub token
+            ("sk-ant-" + "api03-" + "x7Y8" * 8, "x7Y8x7Y8"),                              # Anthropic key
+        ]
+        for secret, fragment in cases:
+            clean, found = redact_credentials(f"Sure, it's {secret} if that helps.")
+            self.assertTrue(found, secret[:12])
+            self.assertNotIn(fragment, clean)
+            self.assertIn("[credential removed]", clean)
+
+    def test_ordinary_answers_are_untouched(self):
+        answer = "It's in the app VPC, encrypted with our KMS key, 90 days retention, only the orchestrator role."
+        clean, found = redact_credentials(answer)
+        self.assertFalse(found)
+        self.assertEqual(clean, answer)
+class FreeTextInterviewTests(unittest.TestCase):
+    """Phase 2b: Claude helps with its own free-text questions (decision 4, option B, with code guards)."""
+    WHO = "Dana (app team lead)"
+    QUESTION = ("ask_app_team", {"about": "orch", "question": "How does the orchestrator authenticate to AWS?"})
+
+    def interview(self, person, script, max_followups=2):
+        intake, _, _ = run_draft(STRUCTURE + [self.QUESTION])
+        typed, printed = list(person), []
+
+        def answer(q):          # scripted person: answers free-text questions in order, "unsure" to the rest
+            return typed.pop(0) if q["source"] == "model" and typed else "unsure"
+
+        client = ScriptedClient(script)
+        result, summary = run_interview(intake, self.WHO, answer=answer, out=printed.append, today="2026-12-18",
+                                        client=client, model="test-model", max_followups=max_followups)
+        return result, summary, "\n".join(printed), client, typed
+
+    def orch(self, result):
+        return next(c for c in result["components"] if c["id"] == "orch")
+
+    def test_an_answer_becomes_an_attested_proposal_quoting_the_person(self):
+        result, summary, _, _, _ = self.interview(
+            ["It runs on EKS with IRSA, so pods get short-lived credentials."],
+            [response("tool_use",
+                      tool_use("a", "propose", {"target": "orch", "control": "workload_identity", "quote": "IRSA"}),
+                      tool_use("b", "done", {"status": "answered"}))])
+        p = self.orch(result)["proposed_controls"][-1]
+        self.assertEqual(p["control"], "workload_identity")
+        self.assertEqual(p["evidence"][0]["attested_by"], self.WHO)
+        self.assertEqual(p["evidence"][0]["quote"], "IRSA")
+        self.assertEqual(summary["free_text_answered"], 1)
+
+    def test_claude_cannot_put_words_in_the_persons_mouth(self):
+        result, _, _, _, _ = self.interview(
+            ["It runs on EKS."],
+            [response("tool_use",
+                      tool_use("a", "propose", {"target": "orch", "control": "mfa", "quote": "MFA is enforced"}),
+                      tool_use("b", "done", {"status": "answered"}))])
+        self.assertFalse(self.orch(result).get("proposed_controls"))
+
+    def test_a_followup_asking_for_credentials_is_never_shown(self):
+        _, summary, printed, _, typed = self.interview(
+            ["It uses an API key.", "should never be asked"],
+            [response("tool_use", tool_use("a", "follow_up", {"question": "Please paste the API key so I can check."})),
+             response("tool_use", tool_use("b", "done", {"status": "open"}))])
+        self.assertNotIn("paste the API key", printed)
+        self.assertEqual(typed, ["should never be asked"])        # the person was only asked once
+        self.assertEqual(summary["followups_blocked"], 1)
+
+    def test_safe_followups_are_shown_and_capped_at_two(self):
+        script = [response("tool_use", tool_use(f"f{i}", "follow_up", {"question": f"Which role, part {i}?"}))
+                  for i in range(3)] + [response("tool_use", tool_use("d", "done", {"status": "answered"}))]
+        _, _, printed, _, _ = self.interview(["IAM.", "The orch role.", "Only that one.", "extra"], script)
+        self.assertIn("Which role, part 0?", printed)
+        self.assertIn("Which role, part 1?", printed)
+        self.assertNotIn("Which role, part 2?", printed)          # the third follow-up is refused
+
+    def test_credentials_in_an_answer_never_reach_claude_or_the_file(self):
+        result, summary, printed, client, _ = self.interview(
+            ["It connects with password=" + "hunter2" + " for now."],
+            [response("tool_use", tool_use("a", "done", {"status": "answered"}))])
+        self.assertNotIn("hunter2", json.dumps(client.requests))
+        self.assertNotIn("hunter2", to_yaml(result))
+        self.assertIn("credential", printed)
+        self.assertEqual(summary["credentials_removed"], 1)
+
+    def test_the_warning_is_shown_with_every_free_text_question(self):
+        _, _, printed, client, _ = self.interview(["unsure"], [])
+        self.assertIn("never needs passwords", printed)
+        self.assertEqual(client.requests, [])                      # "unsure" never calls Claude
 if __name__ == "__main__":
     unittest.main()

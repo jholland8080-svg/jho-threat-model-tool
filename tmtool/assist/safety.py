@@ -197,3 +197,43 @@ def strip_links_after_restore(text: str) -> str:
 def normalize_for_match(text: str) -> str:
     text = text.replace("’", "'").replace("‘", "'").replace("“", '"').replace("”", '"')
     return " ".join(text.split()).casefold()
+
+
+# ----------------------------------------------------------------------------- credential guards
+# Decision 4 (option B): interview follow-ups are shown to a person, who is expected to answer. A warning alone
+# relies on people reading it, so these back it up in code.
+
+_CRED_NOUN = (r"(?:passwords?|passphrases?|passcodes?|secrets?|api[ _-]?keys?|access[ _-]?keys?|secret[ _-]?keys?|"
+              r"private[ _-]?keys?|tokens?|connection[ _-]?strings?|credentials?|ssn|social security numbers?|pins?)")
+_ASK_VERB = (r"(?:paste|share|send|provide|give|tell|enter|type|include|including|post|upload|reveal|show|"
+             r"what(?:'s|\s+is|\s+are))")
+# An asking verb, then within a few words a credential noun: "paste the database connection string".
+# "Is the key managed in KMS?" passes: plain "key" isn't a credential noun, and nothing asks for it.
+_ASKS_FOR_CREDENTIALS = re.compile(r"\b" + _ASK_VERB + r"\b(?:\W+\w+){0,6}?\W+" + _CRED_NOUN + r"\b", re.I)
+
+_REMOVED = "[credential removed]"
+_CREDENTIAL_PATTERNS = [
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S), _REMOVED),
+    (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), _REMOVED),                       # AWS access key id
+    (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{36,}\b"), _REMOVED),                      # GitHub token
+    (re.compile(r"\bsk-ant-[A-Za-z0-9_-]{20,}"), _REMOVED),                          # Anthropic key
+    (re.compile(r"\bsk-[A-Za-z0-9]{20,}"), _REMOVED),                                # other sk- style keys
+    (re.compile(r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}"), _REMOVED),   # JWT
+    (re.compile(r"(\b[a-z][a-z0-9+.-]*://[^\s:/@]+:)[^\s@/]+(@)", re.I), r"\1" + _REMOVED + r"\2"),  # user:pass@
+    (re.compile(r"\b(password|passwd|pwd|secret|api[_-]?key|access[_-]?key|token)(\s*[:=]\s*)\S+", re.I),
+     r"\1\2" + _REMOVED),                                                         # password=..., token: ...
+]
+
+
+def asks_for_credentials(text: object) -> bool:
+    """Guard 1: does this model-written follow-up ask a person for a secret? If so, it's never shown."""
+    return bool(_ASKS_FOR_CREDENTIALS.search(str(text)))
+
+
+def redact_credentials(text: object) -> Tuple[str, bool]:
+    """Guard 2: remove anything that looks like a credential from a person's answer, before it's stored or sent."""
+    s, found = str(text), False
+    for pattern, replacement in _CREDENTIAL_PATTERNS:
+        s, n = pattern.subn(replacement, s)
+        found = found or n > 0
+    return s, found
