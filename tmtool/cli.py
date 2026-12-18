@@ -161,6 +161,51 @@ def cmd_draft(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_interview(args: argparse.Namespace) -> int:
+    """A person answers a draft's open questions. No model is involved (decision 3)."""
+    import yaml
+    from .assist.draft import to_yaml
+    from .assist.interview import run_interview
+
+    try:
+        with open(args.draft, encoding="utf-8") as fh:
+            intake = yaml.safe_load(fh) or {}
+    except (OSError, yaml.YAMLError) as exc:
+        print(f"Can't read {args.draft}: {exc}", file=sys.stderr)
+        return 1
+    if not isinstance(intake, dict):
+        print(f"{args.draft} is not an intake file", file=sys.stderr)
+        return 1
+    output = args.output or os.path.splitext(args.draft)[0] + "-interviewed.yaml"
+    if os.path.exists(output) and not args.force:
+        print(f"{output} already exists (use --force to overwrite)", file=sys.stderr)
+        return 1
+
+    def ask(question):
+        choices = "low / medium / high / unsure" if question["asks"] == "criticality" else "y / n / unsure"
+        try:
+            return input(f"    [{choices}, then an optional comment] > ")
+        except EOFError:          # Ctrl-D: treat the rest as unsure
+            return "unsure"
+
+    print(f"Interview with {args.who}. Answers that lower risk become proposals attested by them. "
+          "Nothing is sent to a model.")
+    try:
+        result, summary = run_interview(intake, args.who, ask)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)   # owner-only, like drafts
+    with os.fdopen(fd, "w") as fh:
+        fh.write(to_yaml(result))
+    print(f"\nSaved to {output}")
+    print(f"  {summary['answered']} answered ({summary['applied']} confirmed, {summary['proposals']} attested "
+          f"proposals), {summary['open']} left open, {summary['free_text_skipped']} free-text questions for later, "
+          f"{summary['dropped']} dropped")
+    print(f"Next: review it, then  python -m tmtool validate {output}")
+    return 0
+
+
 def cmd_rules(args: argparse.Namespace) -> int:
     for r in load_library(_libraries(args.library)):
         target = r["applies_to"] + (f" ({', '.join(r['types'])})" if r.get("types") else "")
@@ -229,6 +274,13 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--max-steps", type=int, default=60, help="Cap on model round trips (cost control)")
     d.add_argument("-v", "--verbose", action="store_true", help="Show every tool result")
     d.set_defaults(func=cmd_draft)
+
+    iv = sub.add_parser("interview", help="Answer a draft's open questions; answers become attested proposals")
+    iv.add_argument("draft", help="Draft intake from `tmtool draft`")
+    iv.add_argument("--who", required=True, help='Who is answering, e.g. "Dana (app team lead)"')
+    iv.add_argument("-o", "--output", help="Where to save (default: <draft>-interviewed.yaml)")
+    iv.add_argument("--force", action="store_true", help="Overwrite the output file")
+    iv.set_defaults(func=cmd_interview)
 
     r = sub.add_parser("rules", help="List the threat rules")
     r.add_argument("--library", action="append")
