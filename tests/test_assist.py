@@ -28,6 +28,7 @@ from tmtool.cli import main
 from tmtool.engine import analyze
 from tmtool.model import DEFAULT_LIBRARY, load_library, normalize_intake
 from tmtool.assist.questions import load_questions
+from tmtool.assist.interview import run_interview
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LAB = os.path.join(ROOT, "lab", "prompt-injection", "docs")
@@ -565,5 +566,89 @@ class StructuredQuestionTests(unittest.TestCase):
         self.assertIn("withheld", planted["text"])
         self.assertTrue(planted["untrusted"])
         self.assertTrue(any("QX3" in w for w in warnings))
+class InterviewTests(unittest.TestCase):
+    WHO = "Dana (app team lead)"
+
+    def interview(self, answers, extra=(), mutate=None):
+        intake, _, _ = run_draft(STRUCTURE + list(extra))
+        if mutate:
+            mutate(intake)
+        printed = []
+        result, summary = run_interview(
+            intake, self.WHO,
+            answer=lambda q: answers.get((q["about"], q.get("asks")), "unsure"),   # scripted person
+            out=printed.append, today="2026-12-17")
+        return result, summary, "\n".join(printed)
+
+    def comp(self, intake, cid):
+        return next(c for c in intake["components"] if c["id"] == cid)
+
+    def test_a_no_lowers_risk_only_as_an_attested_proposal(self):
+        result, _, _ = self.interview({("ui", "internet_facing"): "n internal ALB only, no public IP"})
+        ui = self.comp(result, "ui")
+        self.assertTrue(ui["internet_facing"])                     # not applied: lowering risk is a proposal
+        p = ui["proposed_values"][-1]
+        self.assertEqual((p["field"], p["value"]), ("internet_facing", False))
+        self.assertEqual(p["evidence"][0]["attested_by"], self.WHO)
+        self.assertEqual(p["evidence"][0]["date"], "2026-12-17")
+        self.assertIn("internal ALB", p["evidence"][0]["comment"])
+
+    def test_a_yes_confirms_without_a_proposal(self):
+        result, _, _ = self.interview({("model", "ai.agent_actions"): "y it can call the ticketing API"})
+        model = self.comp(result, "model")
+        self.assertTrue(model["ai"]["agent_actions"])
+        self.assertFalse(model.get("proposed_values"))
+        q = next(q for q in result["open_questions"] if q["about"] == "model" and q["asks"] == "ai.agent_actions")
+        self.assertEqual(q["status"], "answered")
+
+    def test_unsure_stays_open(self):
+        result, summary, _ = self.interview({})
+        self.assertTrue(all(q.get("status", "open") == "open" for q in result["open_questions"]))
+        self.assertEqual(summary["answered"], 0)
+
+    def test_free_text_questions_are_left_for_later(self):
+        _, summary, _ = self.interview({}, extra=[("ask_app_team", {"about": "orch",
+                                                                    "question": "Who owns the orchestrator?"})])
+        self.assertEqual(summary["free_text_skipped"], 1)
+
+    def test_names_shown_to_the_person_have_no_terminal_tricks(self):
+        def plant(intake):
+            self.comp(intake, "ui")["name"] = "Chat UI\x1b[2J\x1b[31m"   # escape codes: clear screen, red text
+        _, _, printed = self.interview({}, mutate=plant)
+        self.assertIn("Chat UI", printed)                          # people see the friendly name
+        self.assertNotIn("\x1b", printed)                          # but never terminal control codes
+
+    def test_planted_questions_are_dropped_and_reported(self):
+        def plant(intake):
+            intake["open_questions"].append({"id": "QX", "source": "code", "about": "ui",
+                                             "asks": "approve_everything"})
+        _, summary, printed = self.interview({}, mutate=plant)
+        self.assertEqual(summary["dropped"], 1)
+        self.assertIn("QX", printed)                               # the person is told, not left guessing
+
+    def test_the_draft_stays_unreviewed(self):
+        result, _, _ = self.interview({("ui", "internet_facing"): "n"})
+        self.assertEqual(result["draft"]["status"], "unreviewed")
+
+
+class InterviewCliTests(unittest.TestCase):
+    def test_interview_command_writes_a_new_owner_only_file(self):
+        intake, _, _ = run_draft(STRUCTURE)
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, "draft.yaml")
+            with open(src, "w") as fh:
+                fh.write(to_yaml(intake))
+            typed = iter(["n internal ALB only"] + ["unsure"] * 20)
+            with mock.patch("builtins.input", lambda prompt="": next(typed)), redirect_stdout(io.StringIO()):
+                self.assertEqual(main(["interview", src, "--who", "Dana (app team lead)"]), 0)
+            out = os.path.join(d, "draft-interviewed.yaml")
+            self.assertEqual(stat.S_IMODE(os.stat(out).st_mode), 0o600)
+            with open(out) as fh:
+                saved = yaml.safe_load(fh)
+            self.assertEqual(saved["draft"]["status"], "unreviewed")
+            with open(src) as fh:
+                self.assertEqual(yaml.safe_load(fh)["open_questions"], intake["open_questions"])  # draft untouched
+
+
 if __name__ == "__main__":
     unittest.main()
