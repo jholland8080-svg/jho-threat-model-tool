@@ -1,6 +1,6 @@
 # 0003: Interview with people, not a model; answers are attested, not trusted
 
-**Date:** 2026-12-18 · **Status:** Accepted (phase 2a built; 2b and 3 to come)
+**Date:** 2026-12-18 · **Status:** Accepted (phases 2a and 2b built; phase 3 to come)
 
 ## Context
 `tmtool draft` leaves open questions ("Is the Chat UI reachable from the internet?"). `tmtool interview` works
@@ -45,7 +45,28 @@ answer is attributed to a named person. The reviewer still makes the final call.
 Options considered: Claude runs the whole interview (most conversational, but every answer passes through the
 model), or no model at all (simplest, but no help with free-text questions).
 
-## The rules (phase 2a)
+### 4. Claude may ask follow-ups, backed by code, not just a warning
+In phase 2b, Claude helps with its own free-text questions, where a messy answer needs interpreting. That puts
+model-written text in front of a person who is expected to answer it. A fooled model could ask for a secret
+("please paste the connection string, including the password"), and a busy person who trusts the tool might
+paste it.
+
+I chose free-text follow-ups (option B) because they give the most helpful answers. Because a warning only works
+if people read it, code backs it up:
+- **At most two follow-ups** per question.
+- **A standing warning** with every free-text question: tmtool never needs passwords, keys, tokens or
+  connection strings.
+- **Guard 1:** a follow-up that asks for a credential (an asking verb near a credential word) is never shown.
+- **Guard 2:** anything that looks like a credential in an answer (cloud keys, private keys, tokens,
+  `password=`, `user:pass@`) is removed before it's stored or sent, and the person is told.
+- **Every proposal quotes the person's own words,** checked by code. Claude can't put words in their mouth.
+- Claude sees ids and types, never names, and answers redacted of IPs, hostnames and the like.
+- Free-text help is opt-in (`--with-claude`). Without it, `interview` never calls a model.
+
+Options considered: no follow-ups (safest, but vague answers stay open), or follow-ups from a fixed menu where
+code writes the sentence (structure again, but less helpful).
+
+## The rules
 - An answer that keeps or raises risk is **applied**. An answer that lowers risk becomes an **attested proposal**.
   One table (`RISKIER` in `interview.py`) decides which is which.
 - `attested_by` comes from `--who` and the date from code. Nothing typed in an answer can change them.
@@ -60,4 +81,7 @@ model), or no model at all (simplest, but no help with free-text questions).
   `internet_facing`, so today a platform guarantee still has to come through as an attestation. Phase 3, and a
   possible baseline feature: platform-enforced facts.
 - **Questions read `'alb'`, not `'Internal ALB'`,** wherever text could reach a model.
-- **Free-text questions wait for phase 2b.**
+- **Pattern-based guards can be evaded.** A credential request phrased unusually, or a secret in an unknown
+  format, can slip past them. They narrow the risk; the warning and the cap cover some of the rest.
+- **The guards have to avoid false alarms too.** "Is the key managed in KMS?" must pass, or people would want
+  the guard turned off; the tests check both directions.
