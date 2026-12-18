@@ -188,13 +188,50 @@ def cmd_interview(args: argparse.Namespace) -> int:
         except EOFError:          # Ctrl-D: treat the rest as unsure
             return "unsure"
 
-    print(f"Interview with {args.who}. Answers that lower risk become proposals attested by them. "
-          "Nothing is sent to a model.")
+    client, model, run_log = None, "", None
+    if args.with_claude:
+        from .assist.client import AssistError, make_client, model_name
+        from .assist.interview import FREE_TEXT_TOOLS
+        from .assist.runlog import RunLog
+        try:
+            client, model = make_client(args.provider), model_name(args.model)
+        except AssistError as exc:
+            print(exc, file=sys.stderr)
+            return 1
+        run_log = RunLog(os.path.join("local", "runs", datetime.now().strftime("%Y%m%d-%H%M%S") + "-interview.jsonl"),
+                         [t["name"] for t in FREE_TEXT_TOOLS])
+        run_log.start(model, args.provider or os.environ.get("TMTOOL_PROVIDER", "anthropic"), 0, {})
+        print(f"Interview with {args.who}. Structured questions never touch a model; Claude ({model}) helps only with "
+              "free-text questions, and only sees redacted answers.")
+    else:
+        print(f"Interview with {args.who}. Answers that lower risk become proposals attested by them. "
+              "Nothing is sent to a model (free-text questions are skipped; add --with-claude for those).")
+
+    def free_text_ask(question):
+        try:
+            return input("    > ")
+        except EOFError:
+            return "unsure"
+
+    def any_ask(question):
+        return free_text_ask(question) if question["source"] == "model" else ask(question)
+
+    finished = False
     try:
-        result, summary = run_interview(intake, args.who, ask)
+        result, summary = run_interview(intake, args.who, any_ask, client=client, model=model, run_log=run_log)
+        finished = True
     except ValueError as exc:
         print(exc, file=sys.stderr)
         return 1
+    except Exception as exc:
+        from .assist.client import AssistError
+        if isinstance(exc, AssistError):
+            print(exc, file=sys.stderr)
+            return 1
+        raise
+    finally:
+        if run_log:
+            run_log.end(finished)
     fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)   # owner-only, like drafts
     with os.fdopen(fd, "w") as fh:
         fh.write(to_yaml(result))
@@ -280,6 +317,10 @@ def build_parser() -> argparse.ArgumentParser:
     iv.add_argument("--who", required=True, help='Who is answering, e.g. "Dana (app team lead)"')
     iv.add_argument("-o", "--output", help="Where to save (default: <draft>-interviewed.yaml)")
     iv.add_argument("--force", action="store_true", help="Overwrite the output file")
+    iv.add_argument("--with-claude", action="store_true",
+                    help="Let Claude help with its own free-text questions (needs Claude; answers are redacted)")
+    iv.add_argument("--provider", choices=("anthropic", "bedrock"), help="Default: $TMTOOL_PROVIDER or anthropic")
+    iv.add_argument("--model", help="Default: $TMTOOL_MODEL or the built-in default")
     iv.set_defaults(func=cmd_interview)
 
     r = sub.add_parser("rules", help="List the threat rules")
